@@ -7,7 +7,9 @@ use crate::managers::history::HistoryManager;
 use crate::managers::model::ModelManager;
 use crate::managers::transcription::StreamWorkKind;
 use crate::managers::transcription::TranscriptionManager;
-use crate::settings::{get_settings, AppSettings, OverlayStyle, APPLE_INTELLIGENCE_PROVIDER_ID};
+use crate::settings::{
+    get_settings, AppSettings, OverlayStyle, APPLE_INTELLIGENCE_PROVIDER_ID, CODEX_CLI_PROVIDER_ID,
+};
 use crate::shortcut;
 use crate::tray::{change_tray_icon, TrayIconState};
 use crate::utils::{
@@ -161,6 +163,21 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
         "Starting LLM post-processing with provider '{}' (model: {})",
         provider.id, model
     );
+
+    if provider.id == CODEX_CLI_PROVIDER_ID {
+        return match crate::codex_cli::post_process(model, prompt, transcription.to_string()).await
+        {
+            Ok(result) if result.trim().is_empty() => {
+                debug!("Codex CLI returned an empty post-processing result");
+                None
+            }
+            Ok(result) => Some(strip_invisible_chars(&result)),
+            Err(error) => {
+                error!("Codex CLI post-processing failed: {}", error);
+                None
+            }
+        };
+    }
 
     let api_key = settings
         .post_process_api_keys

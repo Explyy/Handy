@@ -50,7 +50,7 @@ const PostProcessingSettingsApiComponent: React.FC = () => {
             {t("settings.postProcessing.api.appleIntelligence.unavailable")}
           </Alert>
         ) : null
-      ) : (
+      ) : !state.isCodexCliProvider ? (
         <>
           {state.selectedProvider?.id === "custom" && (
             <SettingContainer
@@ -94,7 +94,7 @@ const PostProcessingSettingsApiComponent: React.FC = () => {
             </div>
           </SettingContainer>
         </>
-      )}
+      ) : null}
 
       {!state.isAppleProvider && (
         <SettingContainer

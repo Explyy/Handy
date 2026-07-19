@@ -1130,6 +1130,10 @@ pub async fn fetch_post_process_models(
         }
     }
 
+    if provider.id == settings::CODEX_CLI_PROVIDER_ID {
+        return Ok(crate::codex_cli::available_models());
+    }
+
     // Get API key
     let api_key = settings
         .post_process_api_keys

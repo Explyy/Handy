@@ -6,6 +6,7 @@ pub mod audio_toolkit;
 mod catalog;
 pub mod cli;
 mod clipboard;
+mod codex_cli;
 mod commands;
 mod helpers;
 mod input;
