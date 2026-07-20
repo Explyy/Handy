@@ -103,7 +103,11 @@ fn should_use_streaming_overlay(style: OverlayStyle, is_streaming: bool) -> bool
     style == OverlayStyle::Live && is_streaming
 }
 
-async fn post_process_transcription(settings: &AppSettings, transcription: &str) -> Option<String> {
+async fn post_process_transcription(
+    app: &AppHandle,
+    settings: &AppSettings,
+    transcription: &str,
+) -> Option<String> {
     if is_blank_transcription(transcription) {
         debug!("Post-processing skipped because the transcription is empty");
         return None;
@@ -165,7 +169,20 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
     );
 
     if provider.id == CODEX_CLI_PROVIDER_ID {
-        return match crate::codex_cli::post_process(model, prompt, transcription.to_string()).await
+        let codex_home = match crate::portable::app_data_dir(app) {
+            Ok(app_data_dir) => app_data_dir.join("codex-cli"),
+            Err(error) => {
+                error!("Could not prepare Handy's Codex CLI home: {error}");
+                return None;
+            }
+        };
+        return match crate::codex_cli::post_process(
+            model,
+            prompt,
+            transcription.to_string(),
+            codex_home,
+        )
+        .await
         {
             Ok(result) if result.trim().is_empty() => {
                 debug!("Codex CLI returned an empty post-processing result");
@@ -452,7 +469,8 @@ pub(crate) async fn process_transcription_output(
     }
 
     if post_process {
-        if let Some(processed_text) = post_process_transcription(&settings, &final_text).await {
+        if let Some(processed_text) = post_process_transcription(app, &settings, &final_text).await
+        {
             post_processed_text = Some(processed_text.clone());
             final_text = processed_text;
 
