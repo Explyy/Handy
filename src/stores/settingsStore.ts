@@ -137,6 +137,8 @@ const settingUpdaters: {
   history_limit: (value) => commands.updateHistoryLimit(value as number),
   post_process_enabled: (value) =>
     commands.changePostProcessEnabledSetting(value as boolean),
+  codex_cli_reasoning_effort: (value) =>
+    commands.changeCodexCliReasoningEffortSetting(value as string),
   post_process_selected_prompt_id: (value) =>
     commands.setPostProcessSelectedPrompt(value as string),
   mute_while_recording: (value) =>
@@ -598,6 +600,9 @@ export const useSettingsStore = create<SettingsStore>()(
       // Re-fetch settings when the backend changes them (e.g. language
       // reset during model switch). The backend is the source of truth.
       listen("model-state-changed", () => {
+        get().refreshSettings();
+      });
+      listen("codex-usage-updated", () => {
         get().refreshSettings();
       });
     },

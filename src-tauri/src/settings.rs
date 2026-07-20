@@ -173,6 +173,58 @@ pub enum AutoSubmitKey {
     CmdEnter,
 }
 
+/// Reasoning budget used for Codex CLI transcript post-processing.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CodexReasoningEffort {
+    #[default]
+    None,
+    Low,
+}
+
+impl CodexReasoningEffort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Low => "low",
+        }
+    }
+}
+
+/// Locally accumulated usage reported by completed Codex CLI requests.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Type, Default)]
+#[serde(default)]
+pub struct CodexUsageStats {
+    pub request_count: u64,
+    pub input_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_output_tokens: u64,
+    pub total_latency_ms: u64,
+    pub last_latency_ms: u64,
+}
+
+impl CodexUsageStats {
+    pub fn record(
+        &mut self,
+        input_tokens: u64,
+        cached_input_tokens: u64,
+        output_tokens: u64,
+        reasoning_output_tokens: u64,
+        latency_ms: u64,
+    ) {
+        self.request_count = self.request_count.saturating_add(1);
+        self.input_tokens = self.input_tokens.saturating_add(input_tokens);
+        self.cached_input_tokens = self.cached_input_tokens.saturating_add(cached_input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(output_tokens);
+        self.reasoning_output_tokens = self
+            .reasoning_output_tokens
+            .saturating_add(reasoning_output_tokens);
+        self.total_latency_ms = self.total_latency_ms.saturating_add(latency_ms);
+        self.last_latency_ms = latency_ms;
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordingRetentionPeriod {
@@ -424,6 +476,10 @@ pub struct AppSettings {
     pub post_process_prompts: Vec<LLMPrompt>,
     #[serde(default)]
     pub post_process_selected_prompt_id: Option<String>,
+    #[serde(default)]
+    pub codex_cli_reasoning_effort: CodexReasoningEffort,
+    #[serde(default)]
+    pub codex_cli_usage: CodexUsageStats,
     #[serde(default)]
     pub mute_while_recording: bool,
     #[serde(default)]
@@ -887,6 +943,8 @@ pub fn get_default_settings() -> AppSettings {
         post_process_models: default_post_process_models(),
         post_process_prompts: default_post_process_prompts(),
         post_process_selected_prompt_id: None,
+        codex_cli_reasoning_effort: CodexReasoningEffort::default(),
+        codex_cli_usage: CodexUsageStats::default(),
         mute_while_recording: false,
         append_trailing_space: false,
         app_language: default_app_language(),
@@ -1466,6 +1524,22 @@ mod tests {
             TranscribeAcceleratorSetting::Gpu
         );
         assert_eq!(settings.transcribe_gpu_device, 2);
+    }
+
+    #[test]
+    fn codex_usage_stats_accumulate_safely() {
+        let mut stats = CodexUsageStats::default();
+
+        stats.record(9_795, 2_048, 27, 0, 3_600);
+        stats.record(8_400, 1_024, 35, 12, 4_200);
+
+        assert_eq!(stats.request_count, 2);
+        assert_eq!(stats.input_tokens, 18_195);
+        assert_eq!(stats.cached_input_tokens, 3_072);
+        assert_eq!(stats.output_tokens, 62);
+        assert_eq!(stats.reasoning_output_tokens, 12);
+        assert_eq!(stats.total_latency_ms, 7_800);
+        assert_eq!(stats.last_latency_ms, 4_200);
     }
 
     #[test]

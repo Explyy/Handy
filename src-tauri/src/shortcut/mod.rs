@@ -22,9 +22,9 @@ use tauri_plugin_autostart::ManagerExt;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use crate::settings::APPLE_INTELLIGENCE_DEFAULT_MODEL_ID;
 use crate::settings::{
-    self, get_settings, AutoSubmitKey, ClipboardHandling, KeyboardImplementation, LLMPrompt,
-    OverlayPosition, OverlayStyle, PasteMethod, ShortcutBinding, SoundTheme, Theme, TypingTool,
-    APPLE_INTELLIGENCE_PROVIDER_ID,
+    self, get_settings, AutoSubmitKey, ClipboardHandling, CodexReasoningEffort, CodexUsageStats,
+    KeyboardImplementation, LLMPrompt, OverlayPosition, OverlayStyle, PasteMethod, ShortcutBinding,
+    SoundTheme, Theme, TypingTool, APPLE_INTELLIGENCE_PROVIDER_ID,
 };
 use crate::tray;
 
@@ -933,6 +933,33 @@ pub fn change_post_process_enabled_setting(app: AppHandle, enabled: bool) -> Res
         }
     }
 
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_codex_cli_reasoning_effort_setting(
+    app: AppHandle,
+    effort: String,
+) -> Result<(), String> {
+    let parsed = match effort.as_str() {
+        "none" => CodexReasoningEffort::None,
+        "low" => CodexReasoningEffort::Low,
+        _ => return Err(format!("Unsupported Codex reasoning effort: {effort}")),
+    };
+    let mut settings = settings::get_settings(&app);
+    settings.codex_cli_reasoning_effort = parsed;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn reset_codex_cli_usage(app: AppHandle) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.codex_cli_usage = CodexUsageStats::default();
+    settings::write_settings(&app, settings);
+    let _ = app.emit("codex-usage-updated", ());
     Ok(())
 }
 

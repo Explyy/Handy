@@ -1,5 +1,7 @@
+use crate::settings::CodexReasoningEffort;
 use log::warn;
 use serde::Deserialize;
+use serde_json::Value;
 use std::ffi::OsString;
 use std::fs;
 use std::fs::OpenOptions;
@@ -45,6 +47,23 @@ struct CodexOutput {
     transcription: String,
 }
 
+/// Token counts reported by one completed Codex CLI turn.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CodexTokenUsage {
+    pub input_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_output_tokens: u64,
+}
+
+/// Structured post-processing result and its locally measurable usage.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CodexRunResult {
+    pub transcription: String,
+    pub usage: CodexTokenUsage,
+    pub latency_ms: u64,
+}
+
 struct CodexTempFile {
     path: PathBuf,
     label: &'static str,
@@ -81,10 +100,11 @@ fn build_input(prompt_template: &str, transcription: &str) -> String {
 /// CLI session rooted at `codex_home`.
 pub async fn post_process(
     model: String,
+    reasoning_effort: CodexReasoningEffort,
     prompt_template: String,
     transcription: String,
     codex_home: PathBuf,
-) -> Result<String, String> {
+) -> Result<CodexRunResult, String> {
     prepare_isolated_codex_home(&codex_home)?;
     let schema_file = create_codex_file("output schema", "output-schema", "json", OUTPUT_SCHEMA)?;
     let instructions_file = create_codex_file(
@@ -96,9 +116,11 @@ pub async fn post_process(
     let input = build_input(&prompt_template, &transcription);
     let schema_path_for_run = schema_file.path().to_path_buf();
     let instructions_path_for_run = instructions_file.path().to_path_buf();
+    let started_at = Instant::now();
     let result = tokio::task::spawn_blocking(move || {
         run_codex(
             &model,
+            reasoning_effort,
             &schema_path_for_run,
             &instructions_path_for_run,
             &codex_home,
@@ -108,7 +130,9 @@ pub async fn post_process(
     .await
     .map_err(|error| format!("Codex CLI task failed: {error}"));
 
-    result?
+    let mut result = result??;
+    result.latency_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok(result)
 }
 
 fn remove_codex_file(path: &std::path::Path, label: &str) {
@@ -166,72 +190,81 @@ fn create_codex_file(
     Err(format!("Could not create a unique Codex CLI {label}"))
 }
 
-fn build_codex_args(model: &str, schema_path: &Path, instructions_path: &Path) -> Vec<OsString> {
+fn build_codex_args(
+    model: &str,
+    reasoning_effort: CodexReasoningEffort,
+    schema_path: &Path,
+    instructions_path: &Path,
+) -> Vec<OsString> {
     let quoted_instructions_path = serde_json::to_string(&instructions_path.to_string_lossy())
         .unwrap_or_else(|_| "\"\"".to_string());
     let instructions_config = format!("model_instructions_file={quoted_instructions_path}");
 
-    [
-        "exec",
-        "--ephemeral",
-        "--config",
-        "model_reasoning_effort=\"none\"",
-        "--config",
-        "model_reasoning_summary=\"none\"",
-        "--config",
-        "model_verbosity=\"low\"",
-        "--config",
-        "service_tier=\"fast\"",
-        "--config",
-        "features.fast_mode=true",
-        "--config",
-        "features.shell_tool=false",
-        "--config",
-        "features.shell_snapshot=false",
-        "--config",
-        "features.multi_agent=false",
-        "--config",
-        "features.apps=false",
-        "--config",
-        "features.plugins=false",
-        "--config",
-        "features.skill_search=false",
-        "--config",
-        "features.tool_suggest=false",
-        "--config",
-        "features.hooks=false",
-        "--config",
-        "features.goals=false",
-        "--config",
-        "features.memories=false",
-        "--config",
-        "features.remote_plugin=false",
-        "--config",
-        "features.personality=false",
-        "--config",
-        "web_search=\"disabled\"",
-        "--config",
-        "personality=\"none\"",
-        "--config",
-        "history.persistence=\"none\"",
-        "--config",
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .chain([
-        OsString::from(instructions_config),
-        OsString::from("--sandbox"),
-        OsString::from("read-only"),
-        OsString::from("--ignore-user-config"),
-        OsString::from("--ignore-rules"),
-        OsString::from("--skip-git-repo-check"),
-        OsString::from("--model"),
-        OsString::from(model),
-        OsString::from("--output-schema"),
-        schema_path.as_os_str().to_owned(),
-        OsString::from(CODEX_INSTRUCTIONS),
-    ])
-    .collect()
+    let reasoning_config = format!("model_reasoning_effort=\"{}\"", reasoning_effort.as_str());
+
+    ["exec", "--ephemeral", "--json", "--config"]
+        .into_iter()
+        .map(OsString::from)
+        .chain([OsString::from(reasoning_config)])
+        .chain(
+            [
+                "--config",
+                "model_reasoning_summary=\"none\"",
+                "--config",
+                "model_verbosity=\"low\"",
+                "--config",
+                "service_tier=\"fast\"",
+                "--config",
+                "features.fast_mode=true",
+                "--config",
+                "features.shell_tool=false",
+                "--config",
+                "features.shell_snapshot=false",
+                "--config",
+                "features.multi_agent=false",
+                "--config",
+                "features.apps=false",
+                "--config",
+                "features.plugins=false",
+                "--config",
+                "features.skill_search=false",
+                "--config",
+                "features.tool_suggest=false",
+                "--config",
+                "features.hooks=false",
+                "--config",
+                "features.goals=false",
+                "--config",
+                "features.memories=false",
+                "--config",
+                "features.remote_plugin=false",
+                "--config",
+                "features.personality=false",
+                "--config",
+                "web_search=\"disabled\"",
+                "--config",
+                "personality=\"none\"",
+                "--config",
+                "history.persistence=\"none\"",
+                "--config",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        )
+        .chain([
+            OsString::from(instructions_config),
+            OsString::from("--sandbox"),
+            OsString::from("read-only"),
+            OsString::from("--ignore-user-config"),
+            OsString::from("--ignore-rules"),
+            OsString::from("--skip-git-repo-check"),
+            OsString::from("--model"),
+            OsString::from(model),
+            OsString::from("--output-schema"),
+            schema_path.as_os_str().to_owned(),
+            OsString::from(CODEX_INSTRUCTIONS),
+        ])
+        .collect()
 }
 
 fn prepare_isolated_codex_home(codex_home: &Path) -> Result<(), String> {
@@ -315,14 +348,20 @@ fn source_codex_home() -> Result<PathBuf, String> {
 
 fn run_codex(
     model: &str,
+    reasoning_effort: CodexReasoningEffort,
     schema_path: &Path,
     instructions_path: &Path,
     codex_home: &Path,
     input: &str,
-) -> Result<String, String> {
+) -> Result<CodexRunResult, String> {
     let workspace = std::env::temp_dir();
     let mut child = Command::new(codex_executable())
-        .args(build_codex_args(model, schema_path, instructions_path))
+        .args(build_codex_args(
+            model,
+            reasoning_effort,
+            schema_path,
+            instructions_path,
+        ))
         .current_dir(&workspace)
         .env("CODEX_HOME", codex_home)
         .stdin(Stdio::piped())
@@ -375,9 +414,52 @@ fn run_codex(
         });
     }
 
-    let response: CodexOutput = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("Codex CLI returned an invalid response: {error}"))?;
-    Ok(response.transcription)
+    parse_codex_jsonl(&output.stdout)
+}
+
+fn parse_codex_jsonl(stdout: &[u8]) -> Result<CodexRunResult, String> {
+    let output = std::str::from_utf8(stdout)
+        .map_err(|error| format!("Codex CLI returned non-UTF-8 output: {error}"))?;
+    let mut transcription = None;
+    let mut usage = CodexTokenUsage::default();
+
+    for line in output.lines().filter(|line| !line.trim().is_empty()) {
+        let event: Value = serde_json::from_str(line)
+            .map_err(|error| format!("Codex CLI returned an invalid event: {error}"))?;
+        match event.get("type").and_then(Value::as_str) {
+            Some("item.completed")
+                if event.pointer("/item/type").and_then(Value::as_str) == Some("agent_message") =>
+            {
+                if let Some(text) = event.pointer("/item/text").and_then(Value::as_str) {
+                    let response: CodexOutput = serde_json::from_str(text).map_err(|error| {
+                        format!("Codex CLI returned an invalid structured response: {error}")
+                    })?;
+                    transcription = Some(response.transcription);
+                }
+            }
+            Some("turn.completed") => {
+                if let Some(value) = event.get("usage") {
+                    usage.input_tokens = usage_value(value, "input_tokens");
+                    usage.cached_input_tokens = usage_value(value, "cached_input_tokens");
+                    usage.output_tokens = usage_value(value, "output_tokens");
+                    usage.reasoning_output_tokens = usage_value(value, "reasoning_output_tokens");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    transcription
+        .map(|transcription| CodexRunResult {
+            transcription,
+            usage,
+            latency_ms: 0,
+        })
+        .ok_or_else(|| "Codex CLI did not return a completed transcription".to_string())
+}
+
+fn usage_value(usage: &Value, key: &str) -> u64 {
+    usage.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
 fn codex_executable() -> PathBuf {
@@ -403,7 +485,8 @@ fn codex_executable() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_codex_args, build_input, create_codex_file};
+    use super::{build_codex_args, build_input, create_codex_file, parse_codex_jsonl};
+    use crate::settings::CodexReasoningEffort;
     use std::path::Path;
 
     #[test]
@@ -419,6 +502,7 @@ mod tests {
     fn configures_codex_for_low_latency_text_transformation() {
         let args = build_codex_args(
             "gpt-5.6-luna",
+            CodexReasoningEffort::None,
             Path::new("/tmp/schema.json"),
             Path::new("/tmp/instructions.txt"),
         );
@@ -428,6 +512,7 @@ mod tests {
             .collect();
 
         assert!(args.contains(&"model_reasoning_effort=\"none\"".to_string()));
+        assert!(args.contains(&"--json".to_string()));
         assert!(args.contains(&"service_tier=\"fast\"".to_string()));
         assert!(args.contains(&"features.shell_tool=false".to_string()));
         assert!(args.contains(&"features.multi_agent=false".to_string()));
@@ -439,6 +524,43 @@ mod tests {
         assert!(args
             .iter()
             .any(|arg| { arg == "model_instructions_file=\"/tmp/instructions.txt\"" }));
+    }
+
+    #[test]
+    fn configures_selected_reasoning_effort() {
+        let args = build_codex_args(
+            "gpt-5.6-luna",
+            CodexReasoningEffort::Low,
+            Path::new("/tmp/schema.json"),
+            Path::new("/tmp/instructions.txt"),
+        );
+        let args: Vec<String> = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+
+        assert!(args.contains(&"model_reasoning_effort=\"low\"".to_string()));
+        assert!(!args.contains(&"model_reasoning_effort=\"none\"".to_string()));
+    }
+
+    #[test]
+    fn parses_transcription_and_usage_from_jsonl() {
+        let jsonl = concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"test\"}\n",
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"1\",\"type\":\"agent_message\",",
+            "\"text\":\"{\\\"transcription\\\":\\\"Hello world.\\\"}\"}}\n",
+            "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":9795,",
+            "\"cached_input_tokens\":2048,\"output_tokens\":27,",
+            "\"reasoning_output_tokens\":0}}\n"
+        );
+
+        let result = parse_codex_jsonl(jsonl.as_bytes()).unwrap();
+
+        assert_eq!(result.transcription, "Hello world.");
+        assert_eq!(result.usage.input_tokens, 9795);
+        assert_eq!(result.usage.cached_input_tokens, 2048);
+        assert_eq!(result.usage.output_tokens, 27);
+        assert_eq!(result.usage.reasoning_output_tokens, 0);
     }
 
     #[test]

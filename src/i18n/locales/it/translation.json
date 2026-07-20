@@ -399,6 +399,29 @@
           "placeholderWithOptions": "Cerca o scegli un modello",
           "placeholderNoOptions": "Digita il nome di un modello",
           "refreshModels": "Aggiorna modelli"
+        },
+        "codex": {
+          "reasoning": {
+            "title": "Livello di ragionamento",
+            "description": "None è più veloce per pulire la trascrizione. Low aggiunge un piccolo ragionamento per testi più ambigui o complessi.",
+            "options": {
+              "none": "None (più veloce)",
+              "low": "Low"
+            }
+          },
+          "usage": {
+            "title": "Utilizzo Codex",
+            "description": "Totali locali registrati da Handy per le richieste Codex CLI completate.",
+            "requests": "Richieste",
+            "inputTokens": "Token in ingresso",
+            "cachedTokens": "Input in cache",
+            "outputTokens": "Token in uscita",
+            "reasoningTokens": "Token di ragionamento",
+            "averageLatency": "Latenza media",
+            "lastLatency": "Ultima latenza",
+            "localOnly": "Salvati localmente. Il conteggio parte da questa versione di Handy.",
+            "reset": "Azzera statistiche"
+          }
         }
       },
       "prompts": {

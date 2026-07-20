@@ -178,17 +178,31 @@ async fn post_process_transcription(
         };
         return match crate::codex_cli::post_process(
             model,
+            settings.codex_cli_reasoning_effort,
             prompt,
             transcription.to_string(),
             codex_home,
         )
         .await
         {
-            Ok(result) if result.trim().is_empty() => {
-                debug!("Codex CLI returned an empty post-processing result");
-                None
+            Ok(result) => {
+                let mut latest_settings = get_settings(app);
+                latest_settings.codex_cli_usage.record(
+                    result.usage.input_tokens,
+                    result.usage.cached_input_tokens,
+                    result.usage.output_tokens,
+                    result.usage.reasoning_output_tokens,
+                    result.latency_ms,
+                );
+                crate::settings::write_settings(app, latest_settings);
+                let _ = app.emit("codex-usage-updated", ());
+                if result.transcription.trim().is_empty() {
+                    debug!("Codex CLI returned an empty post-processing result");
+                    None
+                } else {
+                    Some(strip_invisible_chars(&result.transcription))
+                }
             }
-            Ok(result) => Some(strip_invisible_chars(&result)),
             Err(error) => {
                 error!("Codex CLI post-processing failed: {}", error);
                 None

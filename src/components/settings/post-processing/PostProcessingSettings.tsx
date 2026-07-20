@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { RefreshCcw } from "lucide-react";
-import { commands } from "@/bindings";
+import {
+  commands,
+  type CodexReasoningEffort,
+  type CodexUsageStats,
+} from "@/bindings";
 
 import { Alert } from "../../ui/Alert";
 import {
@@ -21,6 +25,144 @@ import { ModelSelect } from "../PostProcessingSettingsApi/ModelSelect";
 import { usePostProcessProviderState } from "../PostProcessingSettingsApi/usePostProcessProviderState";
 import { ShortcutInput } from "../ShortcutInput";
 import { useSettings } from "../../../hooks/useSettings";
+
+const EMPTY_CODEX_USAGE: CodexUsageStats = {
+  request_count: 0,
+  input_tokens: 0,
+  cached_input_tokens: 0,
+  output_tokens: 0,
+  reasoning_output_tokens: 0,
+  total_latency_ms: 0,
+  last_latency_ms: 0,
+};
+
+const formatTokenCount = (value: number) =>
+  new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value);
+
+const formatLatency = (milliseconds: number) =>
+  milliseconds > 0 ? `${(milliseconds / 1000).toFixed(2)} s` : "—";
+
+const CodexCliControls: React.FC = () => {
+  const { t } = useTranslation();
+  const { getSetting, updateSetting, isUpdating, refreshSettings } =
+    useSettings();
+  const reasoningEffort = getSetting("codex_cli_reasoning_effort") ?? "none";
+  const usage = getSetting("codex_cli_usage") ?? EMPTY_CODEX_USAGE;
+  const averageLatency =
+    usage.request_count > 0 ? usage.total_latency_ms / usage.request_count : 0;
+
+  const handleResetUsage = async () => {
+    const result = await commands.resetCodexCliUsage();
+    if (result.status === "ok") {
+      await refreshSettings();
+    }
+  };
+
+  return (
+    <>
+      <SettingContainer
+        title={t("settings.postProcessing.api.codex.reasoning.title")}
+        description={t(
+          "settings.postProcessing.api.codex.reasoning.description",
+        )}
+        descriptionMode="tooltip"
+        layout="horizontal"
+        grouped={true}
+      >
+        <Dropdown
+          selectedValue={reasoningEffort}
+          options={[
+            {
+              value: "none",
+              label: t(
+                "settings.postProcessing.api.codex.reasoning.options.none",
+              ),
+            },
+            {
+              value: "low",
+              label: t(
+                "settings.postProcessing.api.codex.reasoning.options.low",
+              ),
+            },
+          ]}
+          onSelect={(value) => {
+            if (value) {
+              void updateSetting(
+                "codex_cli_reasoning_effort",
+                value as CodexReasoningEffort,
+              );
+            }
+          }}
+          disabled={isUpdating("codex_cli_reasoning_effort")}
+          className="min-w-[180px]"
+        />
+      </SettingContainer>
+
+      <SettingContainer
+        title={t("settings.postProcessing.api.codex.usage.title")}
+        description={t("settings.postProcessing.api.codex.usage.description")}
+        descriptionMode="tooltip"
+        layout="stacked"
+        grouped={true}
+      >
+        <div className="space-y-3 rounded-lg border border-mid-gray/20 bg-mid-gray/5 p-3">
+          <div className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3">
+            {[
+              [
+                t("settings.postProcessing.api.codex.usage.requests"),
+                formatTokenCount(usage.request_count),
+              ],
+              [
+                t("settings.postProcessing.api.codex.usage.inputTokens"),
+                formatTokenCount(usage.input_tokens),
+              ],
+              [
+                t("settings.postProcessing.api.codex.usage.cachedTokens"),
+                formatTokenCount(usage.cached_input_tokens),
+              ],
+              [
+                t("settings.postProcessing.api.codex.usage.outputTokens"),
+                formatTokenCount(usage.output_tokens),
+              ],
+              [
+                t("settings.postProcessing.api.codex.usage.reasoningTokens"),
+                formatTokenCount(usage.reasoning_output_tokens),
+              ],
+              [
+                t("settings.postProcessing.api.codex.usage.averageLatency"),
+                formatLatency(averageLatency),
+              ],
+              [
+                t("settings.postProcessing.api.codex.usage.lastLatency"),
+                formatLatency(usage.last_latency_ms),
+              ],
+            ].map(([label, value]) => (
+              <div key={label}>
+                <div className="text-xs text-mid-gray">{label}</div>
+                <div className="text-sm font-semibold tabular-nums">
+                  {value}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex items-center justify-between gap-3 border-t border-mid-gray/15 pt-3">
+            <p className="text-xs text-mid-gray">
+              {t("settings.postProcessing.api.codex.usage.localOnly")}
+            </p>
+            <Button
+              onClick={handleResetUsage}
+              variant="secondary"
+              size="sm"
+              disabled={usage.request_count === 0}
+            >
+              {t("settings.postProcessing.api.codex.usage.reset")}
+            </Button>
+          </div>
+        </div>
+      </SettingContainer>
+    </>
+  );
+};
 
 const PostProcessingSettingsApiComponent: React.FC = () => {
   const { t } = useTranslation();
@@ -139,6 +281,8 @@ const PostProcessingSettingsApiComponent: React.FC = () => {
           </div>
         </SettingContainer>
       )}
+
+      {state.isCodexCliProvider && <CodexCliControls />}
     </>
   );
 };
