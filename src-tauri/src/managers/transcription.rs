@@ -875,9 +875,90 @@ impl TranscriptionManager {
             }
         };
 
-        // Only transcribe-cpp models expose streaming; ONNX engines fall back to
-        // batch. The loaded session (not the ModelManager copy) is the source of
-        // truth for run-path capabilities.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let LoadedEngine::AppleSpeech { locale } = &engine {
+            let locale = locale.clone();
+            let mut stream = match crate::apple_speech::AppleSpeechStream::start(&locale) {
+                Ok(stream) => stream,
+                Err(error) => {
+                    error!(
+                        "Could not begin progressive Apple Speech: {}; falling back to batch",
+                        error
+                    );
+                    self.return_engine(engine, &model_id);
+                    self.router.clear();
+                    drain_until_finalize(rx);
+                    return;
+                }
+            };
+
+            self.stream_active.store(true, Ordering::Release);
+            self.touch_activity();
+            info!(
+                "Live Apple Speech transcription started (model '{}', locale '{}')",
+                model_id, locale
+            );
+            let mut perf = StreamPerf::new();
+            let mut finalize_reply = None;
+            let mut finalize_result = None;
+            while let Ok(cmd) = rx.recv() {
+                match cmd {
+                    StreamCmd::Feed(pcm) => {
+                        self.touch_activity();
+                        perf.record_feed(pcm.len());
+                        let feed_start = Instant::now();
+                        match stream.feed(&pcm) {
+                            Ok(update) => {
+                                perf.record_compute(feed_start.elapsed());
+                                perf.record_update(update.revision as i32, 0, 0, 0);
+                                if update.changed {
+                                    perf.record_emit();
+                                    self.emit_stream_text(&update.committed, &update.tentative);
+                                }
+                                perf.maybe_log();
+                            }
+                            Err(error) => {
+                                perf.record_compute(feed_start.elapsed());
+                                warn!("Apple Speech stream feed failed: {}", error);
+                            }
+                        }
+                    }
+                    StreamCmd::Finalize(reply) => {
+                        let finalize_start = Instant::now();
+                        let result = match stream.finish() {
+                            Ok(update) => {
+                                perf.record_compute(finalize_start.elapsed());
+                                let text = format!("{}{}", update.committed, update.tentative);
+                                Some(text)
+                            }
+                            Err(error) => {
+                                perf.record_compute(finalize_start.elapsed());
+                                error!(
+                                    "Apple Speech stream finalize failed: {}; falling back to batch",
+                                    error
+                                );
+                                None
+                            }
+                        };
+                        perf.log_finalized(result.as_ref().map_or(0, String::len));
+                        finalize_reply = Some(reply);
+                        finalize_result = Some(result);
+                        break;
+                    }
+                    StreamCmd::Cancel => break,
+                }
+            }
+
+            self.return_engine(engine, &model_id);
+            if let (Some(reply), Some(result)) = (finalize_reply, finalize_result) {
+                let _ = reply.send(result);
+            }
+            return;
+        }
+
+        // transcribe-cpp models expose their own streaming session; remaining
+        // ONNX engines fall back to batch. The loaded engine is the capability
+        // source of truth for the runtime path.
         let (supports_streaming, supports_translate, languages) = match &engine {
             LoadedEngine::TranscribeCpp(session) => {
                 let model = session.model();

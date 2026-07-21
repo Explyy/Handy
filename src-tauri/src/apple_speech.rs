@@ -1,6 +1,6 @@
 use std::ffi::{CStr, CString};
 use std::fs;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::{c_char, c_int, c_longlong, c_ulong, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -14,6 +14,23 @@ struct AppleSpeechResponse {
     error_message: *mut c_char,
 }
 
+#[repr(C)]
+struct AppleSpeechStreamStartResponse {
+    stream: *mut c_void,
+    success: c_int,
+    error_message: *mut c_char,
+}
+
+#[repr(C)]
+struct AppleSpeechStreamUpdate {
+    committed: *mut c_char,
+    tentative: *mut c_char,
+    revision: c_longlong,
+    changed: c_int,
+    success: c_int,
+    error_message: *mut c_char,
+}
+
 extern "C" {
     fn is_apple_speech_available(locale_identifier: *const c_char) -> c_int;
     fn transcribe_audio_file_with_apple(
@@ -21,6 +38,139 @@ extern "C" {
         locale_identifier: *const c_char,
     ) -> *mut AppleSpeechResponse;
     fn free_apple_speech_response(response: *mut AppleSpeechResponse);
+    fn start_apple_speech_stream(
+        locale_identifier: *const c_char,
+    ) -> *mut AppleSpeechStreamStartResponse;
+    fn feed_apple_speech_stream(
+        stream: *mut c_void,
+        samples: *const f32,
+        sample_count: c_ulong,
+        after_revision: c_longlong,
+    ) -> *mut AppleSpeechStreamUpdate;
+    fn finish_apple_speech_stream(stream: *mut c_void) -> *mut AppleSpeechStreamUpdate;
+    fn cancel_apple_speech_stream(stream: *mut c_void);
+    fn free_apple_speech_stream_start_response(response: *mut AppleSpeechStreamStartResponse);
+    fn free_apple_speech_stream_update(response: *mut AppleSpeechStreamUpdate);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ProgressiveText {
+    pub(crate) committed: String,
+    pub(crate) tentative: String,
+    pub(crate) revision: i64,
+    pub(crate) changed: bool,
+}
+
+pub(crate) struct AppleSpeechStream {
+    handle: *mut c_void,
+    revision: i64,
+}
+
+impl AppleSpeechStream {
+    pub(crate) fn start(locale: &str) -> Result<Self, String> {
+        let locale = CString::new(locale)
+            .map_err(|error| format!("Invalid Apple Speech locale: {error}"))?;
+        // SAFETY: `locale` remains alive for the call and Swift returns an owned response.
+        let response = unsafe { start_apple_speech_stream(locale.as_ptr()) };
+        if response.is_null() {
+            return Err("Apple Speech returned a null stream response".to_string());
+        }
+        // SAFETY: the response remains owned until the matching free call below.
+        let result = unsafe {
+            let response_ref = &*response;
+            if response_ref.success == 1 && !response_ref.stream.is_null() {
+                Ok(Self {
+                    handle: response_ref.stream,
+                    revision: 0,
+                })
+            } else {
+                Err(response_error(
+                    response_ref.error_message,
+                    "Could not start progressive Apple Speech",
+                ))
+            }
+        };
+        // SAFETY: the response came from Swift and has not yet been freed.
+        unsafe { free_apple_speech_stream_start_response(response) };
+        result
+    }
+
+    pub(crate) fn feed(&mut self, samples: &[f32]) -> Result<ProgressiveText, String> {
+        // SAFETY: the retained stream handle is live, and the sample slice remains
+        // valid for the duration of this synchronous bridge call.
+        let response = unsafe {
+            feed_apple_speech_stream(
+                self.handle,
+                samples.as_ptr(),
+                samples.len() as c_ulong,
+                self.revision,
+            )
+        };
+        let update = parse_stream_update(response)?;
+        self.revision = update.revision;
+        Ok(update)
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<ProgressiveText, String> {
+        let handle = std::mem::replace(&mut self.handle, std::ptr::null_mut());
+        // SAFETY: ownership of the retained Swift handle transfers to finish,
+        // which releases it after the analyzer has finalized.
+        let response = unsafe { finish_apple_speech_stream(handle) };
+        parse_stream_update(response)
+    }
+}
+
+impl Drop for AppleSpeechStream {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: this object uniquely owns the retained Swift handle.
+            unsafe { cancel_apple_speech_stream(self.handle) };
+            self.handle = std::ptr::null_mut();
+        }
+    }
+}
+
+fn parse_stream_update(response: *mut AppleSpeechStreamUpdate) -> Result<ProgressiveText, String> {
+    if response.is_null() {
+        return Err("Apple Speech returned a null progressive update".to_string());
+    }
+    // SAFETY: Swift owns the response until the matching free call. Any non-null
+    // character pointers are guaranteed to be NUL-terminated.
+    let result = unsafe {
+        let response_ref = &*response;
+        if response_ref.success == 1 {
+            Ok(ProgressiveText {
+                committed: response_string(response_ref.committed),
+                tentative: response_string(response_ref.tentative),
+                revision: response_ref.revision,
+                changed: response_ref.changed == 1,
+            })
+        } else {
+            Err(response_error(
+                response_ref.error_message,
+                "Progressive Apple Speech failed",
+            ))
+        }
+    };
+    // SAFETY: this is the response returned above and it has not yet been freed.
+    unsafe { free_apple_speech_stream_update(response) };
+    result
+}
+
+unsafe fn response_string(value: *mut c_char) -> String {
+    if value.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(value).to_string_lossy().into_owned()
+    }
+}
+
+unsafe fn response_error(value: *mut c_char, fallback: &str) -> String {
+    if value.is_null() {
+        fallback.to_string()
+    } else {
+        CStr::from_ptr(value).to_string_lossy().into_owned()
+    }
 }
 
 struct TempAudioFile(PathBuf);
@@ -124,5 +274,50 @@ mod tests {
         drop(reader);
         drop(audio_file);
         assert!(!path.exists());
+    }
+
+    #[test]
+    #[ignore = "requires macOS 26 Apple Speech assets and a spoken-audio fixture"]
+    fn progressive_stream_emits_text_before_finalize() {
+        let path = std::env::var("HANDY_APPLE_SPEECH_TEST_WAV")
+            .expect("set HANDY_APPLE_SPEECH_TEST_WAV to a mono 16 kHz float WAV");
+        let mut reader = hound::WavReader::open(path).unwrap();
+        assert_eq!(reader.spec().channels, 1);
+        assert_eq!(reader.spec().sample_rate, SAMPLE_RATE);
+        assert_eq!(reader.spec().sample_format, hound::SampleFormat::Float);
+        let samples = reader
+            .samples::<f32>()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+
+        let mut stream = AppleSpeechStream::start("it_IT").unwrap();
+        let started = std::time::Instant::now();
+        let mut first_progress = None;
+        let mut saw_progress = false;
+        for chunk in samples.chunks((SAMPLE_RATE / 10) as usize) {
+            let update = stream.feed(chunk).unwrap();
+            let contains_text = !update.committed.is_empty() || !update.tentative.is_empty();
+            if update.changed && contains_text && first_progress.is_none() {
+                first_progress = Some(started.elapsed());
+            }
+            saw_progress |= update.changed && contains_text;
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let final_update = stream.finish().unwrap();
+
+        eprintln!(
+            "first progressive text after {:?}; final={:?}",
+            first_progress,
+            format!("{}{}", final_update.committed, final_update.tentative)
+        );
+
+        assert!(
+            saw_progress,
+            "Apple Speech produced no text before finalize"
+        );
+        assert!(
+            !final_update.committed.is_empty() || !final_update.tentative.is_empty(),
+            "Apple Speech produced no final text"
+        );
     }
 }

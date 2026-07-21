@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "build:macos:local": "APPLE_SIGNING_IDENTITY='Handy Local Development' tauri build --bundles app --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'",
+    "build:macos:local": "scripts/build-macos-local.sh",
     "preview": "vite preview",
     "tauri": "tauri",
     "lint": "eslint src",
