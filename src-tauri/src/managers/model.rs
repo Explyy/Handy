@@ -35,6 +35,8 @@ pub enum EngineType {
     GigaAM,
     Canary,
     Cohere,
+    /// Apple's on-device SpeechTranscriber, backed by system-managed assets.
+    AppleSpeech,
 }
 
 /// Where a model comes from and how Handy obtains it — the routing discriminant
@@ -54,6 +56,8 @@ pub enum ModelSource {
     /// Already present on disk — a user-provided custom model, or one discovered
     /// in a shared cache. Nothing to download.
     Local,
+    /// Managed by the operating system rather than stored in Handy's model dir.
+    System,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -466,6 +470,36 @@ impl ModelManager {
         }
 
         let mut available_models = HashMap::new();
+
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if crate::apple_speech::is_available("it_IT") {
+            available_models.insert(
+                "apple-speech-it".to_string(),
+                ModelInfo {
+                    id: "apple-speech-it".to_string(),
+                    name: "Apple Speech (Italian)".to_string(),
+                    description: "Fast, private Italian transcription using macOS system models."
+                        .to_string(),
+                    filename: String::new(),
+                    source: ModelSource::System,
+                    size_mb: 0,
+                    is_downloaded: true,
+                    is_downloading: false,
+                    partial_size: 0,
+                    is_directory: false,
+                    engine_type: EngineType::AppleSpeech,
+                    accuracy_score: 0.95,
+                    speed_score: 0.98,
+                    supports_translation: false,
+                    is_recommended: false,
+                    supported_languages: vec!["it-IT".to_string()],
+                    supports_language_selection: false,
+                    is_custom: false,
+                    supports_streaming: false,
+                    supports_language_detection: false,
+                },
+            );
+        }
 
         // Whisper supported languages (99 languages from tokenizer)
         let whisper_languages: Vec<String> = vec![
@@ -1306,6 +1340,12 @@ impl ModelManager {
         let mut models = self.available_models.lock().unwrap();
 
         for model in models.values_mut() {
+            if matches!(model.source, ModelSource::System) {
+                model.is_downloaded = true;
+                model.is_downloading = false;
+                model.partial_size = 0;
+                continue;
+            }
             if let ModelSource::HuggingFace { repo_id, revision } = &model.source {
                 model.is_downloaded = hf_cached_path(repo_id, revision, &model.filename).is_some();
                 model.is_downloading = false;
@@ -1842,6 +1882,9 @@ impl ModelManager {
             ModelSource::Local => {
                 return Err(anyhow::anyhow!("No download source for model"));
             }
+            ModelSource::System => {
+                return Err(anyhow::anyhow!("System models do not need downloading"));
+            }
         };
         let model_path = self.models_dir.join(&model_info.filename);
         let partial_path = self
@@ -2184,6 +2227,10 @@ impl ModelManager {
 
         debug!("ModelManager: Found model info: {:?}", model_info);
 
+        if matches!(model_info.source, ModelSource::System) {
+            return Err(anyhow::anyhow!("System models cannot be deleted"));
+        }
+
         if let ModelSource::HuggingFace { repo_id, revision } = &model_info.source {
             // Cached at <cache>/models--org--name/snapshots/<rev>/<file>; remove
             // the whole repo dir (blobs + refs + snapshots). Per product decision,
@@ -2280,6 +2327,13 @@ impl ModelManager {
         if model_info.is_downloading {
             return Err(anyhow::anyhow!(
                 "Model is currently downloading: {}",
+                model_id
+            ));
+        }
+
+        if matches!(model_info.source, ModelSource::System) {
+            return Err(anyhow::anyhow!(
+                "System model '{}' has no Handy model path",
                 model_id
             ));
         }
@@ -2394,6 +2448,15 @@ mod tests {
         assert_eq!(effective_language("ja", &languages, true), "ja-JP");
         // An unsupported intent still auto-detects when the model can.
         assert_eq!(effective_language("fr", &languages, true), "auto");
+    }
+
+    #[test]
+    fn test_effective_language_forces_single_locale_without_detection() {
+        let languages = vec!["it-IT".to_string()];
+
+        assert_eq!(effective_language("auto", &languages, false), "it-IT");
+        assert_eq!(effective_language("en", &languages, false), "it-IT");
+        assert_eq!(effective_language("it", &languages, false), "it-IT");
     }
 
     #[test]

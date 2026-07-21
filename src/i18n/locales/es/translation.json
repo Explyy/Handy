@@ -93,6 +93,10 @@
       "cohere-int8": {
         "name": "Cohere",
         "description": "Un modelo grande, más lento, pero muy preciso y multilingüe."
+      },
+      "apple-speech-it": {
+        "name": "Apple Speech (Italian)",
+        "description": "Fast, private Italian transcription using the speech model managed by macOS."
       }
     },
     "errors": {
@@ -120,6 +124,7 @@
     }
   },
   "modelSelector": {
+    "system": "macOS",
     "custom": "Personalizado",
     "streaming": "Streaming",
     "active": "Activo",

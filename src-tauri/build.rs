@@ -337,14 +337,17 @@ fn build_apple_intelligence_bridge() {
 
     const REAL_SWIFT_FILE: &str = "swift/apple_intelligence.swift";
     const STUB_SWIFT_FILE: &str = "swift/apple_intelligence_stub.swift";
+    const SPEECH_SWIFT_FILE: &str = "swift/apple_speech.swift";
     const BRIDGE_HEADER: &str = "swift/apple_intelligence_bridge.h";
 
     println!("cargo:rerun-if-changed={REAL_SWIFT_FILE}");
     println!("cargo:rerun-if-changed={STUB_SWIFT_FILE}");
+    println!("cargo:rerun-if-changed={SPEECH_SWIFT_FILE}");
     println!("cargo:rerun-if-changed={BRIDGE_HEADER}");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
     let object_path = out_dir.join("apple_intelligence.o");
+    let speech_object_path = out_dir.join("apple_speech.o");
     let static_lib_path = out_dir.join("libapple_intelligence.a");
 
     // SDKROOT/SWIFTC env-var overrides let non-Xcode toolchains (e.g. nixpkgs
@@ -467,6 +470,30 @@ fn build_apple_intelligence_bridge() {
         panic!("swiftc failed to compile {source_file}");
     }
 
+    let status = Command::new(&swiftc_path)
+        .args([
+            "-parse-as-library",
+            "-target",
+            "arm64-apple-macos11.0",
+            "-sdk",
+            &sdk_path,
+            "-O",
+            "-import-objc-header",
+            BRIDGE_HEADER,
+            "-c",
+            SPEECH_SWIFT_FILE,
+            "-o",
+            speech_object_path
+                .to_str()
+                .expect("Failed to convert Apple Speech object path to string"),
+        ])
+        .status()
+        .expect("Failed to invoke swiftc for Apple Speech bridge");
+
+    if !status.success() {
+        panic!("swiftc failed to compile {SPEECH_SWIFT_FILE}");
+    }
+
     let status = Command::new("libtool")
         .args([
             "-static",
@@ -477,6 +504,9 @@ fn build_apple_intelligence_bridge() {
             object_path
                 .to_str()
                 .expect("Failed to convert object path to string"),
+            speech_object_path
+                .to_str()
+                .expect("Failed to convert Apple Speech object path to string"),
         ])
         .status()
         .expect("Failed to create static library for Apple Intelligence bridge");
@@ -493,6 +523,9 @@ fn build_apple_intelligence_bridge() {
     );
     println!("cargo:rustc-link-search=native={}", sdk_swift_lib.display());
     println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=framework=AVFoundation");
+    println!("cargo:rustc-link-arg=-weak_framework");
+    println!("cargo:rustc-link-arg=Speech");
 
     if has_foundation_models {
         // Use weak linking so the app can launch on systems without FoundationModels

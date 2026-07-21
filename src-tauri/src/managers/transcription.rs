@@ -168,6 +168,9 @@ enum LoadedEngine {
     GigaAM(GigaAMModel),
     Canary(CanaryModel),
     Cohere(CohereModel),
+    AppleSpeech {
+        locale: String,
+    },
 }
 
 /// RAII guard that clears the `is_loading` flag and notifies waiters on drop.
@@ -497,8 +500,6 @@ impl TranscriptionManager {
             return Err(anyhow::anyhow!(error_msg));
         }
 
-        let model_path = self.model_manager.get_model_path(model_id)?;
-
         // Drop the current engine BEFORE building the new one so transcribe-cpp
         // frees the previous native context first — avoids holding two models at
         // once (peak memory on large GGUFs). Clear the id too: if the new load
@@ -527,6 +528,7 @@ impl TranscriptionManager {
 
         let loaded_engine = match model_info.engine_type {
             EngineType::TranscribeCpp => {
+                let model_path = self.model_manager.get_model_path(model_id)?;
                 // The whisper backend is chosen at load time (transcribe-cpp has
                 // no runtime global). With an explicit `device_index` (the
                 // --device-index flag) hard-select that registered device;
@@ -591,6 +593,7 @@ impl TranscriptionManager {
                 LoadedEngine::TranscribeCpp(session)
             }
             EngineType::Parakeet => {
+                let model_path = self.model_manager.get_model_path(model_id)?;
                 let engine =
                     ParakeetModel::load(&model_path, &Quantization::Int8).map_err(|e| {
                         let error_msg =
@@ -601,6 +604,7 @@ impl TranscriptionManager {
                 LoadedEngine::Parakeet(engine)
             }
             EngineType::Moonshine => {
+                let model_path = self.model_manager.get_model_path(model_id)?;
                 let engine = MoonshineModel::load(
                     &model_path,
                     MoonshineVariant::Base,
@@ -614,6 +618,7 @@ impl TranscriptionManager {
                 LoadedEngine::Moonshine(engine)
             }
             EngineType::MoonshineStreaming => {
+                let model_path = self.model_manager.get_model_path(model_id)?;
                 let engine = StreamingModel::load(&model_path, 0, &Quantization::default())
                     .map_err(|e| {
                         let error_msg = format!(
@@ -626,6 +631,7 @@ impl TranscriptionManager {
                 LoadedEngine::MoonshineStreaming(engine)
             }
             EngineType::SenseVoice => {
+                let model_path = self.model_manager.get_model_path(model_id)?;
                 let engine =
                     SenseVoiceModel::load(&model_path, &Quantization::Int8).map_err(|e| {
                         let error_msg =
@@ -636,6 +642,7 @@ impl TranscriptionManager {
                 LoadedEngine::SenseVoice(engine)
             }
             EngineType::GigaAM => {
+                let model_path = self.model_manager.get_model_path(model_id)?;
                 let engine = GigaAMModel::load(&model_path, &Quantization::Int8).map_err(|e| {
                     let error_msg = format!("Failed to load gigaam model {}: {}", model_id, e);
                     emit_loading_failed(&error_msg);
@@ -644,6 +651,7 @@ impl TranscriptionManager {
                 LoadedEngine::GigaAM(engine)
             }
             EngineType::Canary => {
+                let model_path = self.model_manager.get_model_path(model_id)?;
                 let engine = CanaryModel::load(&model_path, &Quantization::Int8).map_err(|e| {
                     let error_msg = format!("Failed to load canary model {}: {}", model_id, e);
                     emit_loading_failed(&error_msg);
@@ -652,12 +660,39 @@ impl TranscriptionManager {
                 LoadedEngine::Canary(engine)
             }
             EngineType::Cohere => {
+                let model_path = self.model_manager.get_model_path(model_id)?;
                 let engine = CohereModel::load(&model_path, &Quantization::Int8).map_err(|e| {
                     let error_msg = format!("Failed to load cohere model {}: {}", model_id, e);
                     emit_loading_failed(&error_msg);
                     anyhow::anyhow!(error_msg)
                 })?;
                 LoadedEngine::Cohere(engine)
+            }
+            EngineType::AppleSpeech => {
+                let locale = model_info
+                    .supported_languages
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "it-IT".to_string())
+                    .replace('-', "_");
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                {
+                    if !crate::apple_speech::is_available(&locale) {
+                        let error_msg = format!(
+                            "Apple Speech is not available for locale {locale} on this Mac"
+                        );
+                        emit_loading_failed(&error_msg);
+                        return Err(anyhow::anyhow!(error_msg));
+                    }
+                    LoadedEngine::AppleSpeech { locale }
+                }
+                #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+                {
+                    let error_msg =
+                        "Apple Speech is only available on compatible Apple silicon Macs";
+                    emit_loading_failed(error_msg);
+                    return Err(anyhow::anyhow!(error_msg));
+                }
             }
         };
 
@@ -739,6 +774,7 @@ impl TranscriptionManager {
             Some(LoadedEngine::TranscribeCpp(session)) => {
                 Some(session.model().backend().to_string())
             }
+            Some(LoadedEngine::AppleSpeech { .. }) => Some("apple-speech".to_string()),
             Some(_) => Some("onnx".to_string()),
             None => None,
         }
@@ -1160,12 +1196,6 @@ impl TranscriptionManager {
             );
         }
 
-        // Whether the loaded transcribe-cpp model advertises
-        // Feature::InitialPrompt. Informational (logged below); the whisper
-        // run extension and the fuzzy-correction skip are gated on
-        // `model_is_whisper` instead, since non-whisper archs can advertise
-        // the feature while rejecting the whisper-kind extension.
-        let mut model_takes_initial_prompt = false;
         // Whether the loaded model is actually whisper-family (arch string).
         // Non-whisper archs (e.g. Voxtral Small) can advertise
         // Feature::InitialPrompt yet reject the whisper-kind run extension
@@ -1204,7 +1234,9 @@ impl TranscriptionManager {
             if let LoadedEngine::TranscribeCpp(session) = &engine {
                 let model = session.model();
                 let caps = model.capabilities();
-                model_takes_initial_prompt = model.supports(Feature::InitialPrompt);
+                // Informational only: the whisper run extension and fuzzy-
+                // correction behavior are gated on the architecture below.
+                let model_takes_initial_prompt = model.supports(Feature::InitialPrompt);
                 model_is_whisper = model.arch() == "whisper";
                 model_supports_translate = caps.supports_translate;
                 model_languages = caps.languages;
@@ -1336,6 +1368,20 @@ impl TranscriptionManager {
                             .transcribe(&audio, &options)
                             .map(|r| r.text)
                             .map_err(|e| anyhow::anyhow!("Cohere transcription failed: {}", e))
+                    }
+                    LoadedEngine::AppleSpeech { locale } => {
+                        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                        {
+                            crate::apple_speech::transcribe(&audio, locale)
+                                .map_err(anyhow::Error::msg)
+                        }
+                        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+                        {
+                            let _ = locale;
+                            Err(anyhow::anyhow!(
+                                "Apple Speech is unavailable on this platform"
+                            ))
+                        }
                     }
                 }
             }));
