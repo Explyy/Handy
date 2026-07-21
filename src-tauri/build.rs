@@ -1,4 +1,10 @@
 fn main() {
+    // Local custom builds embed the source checkout used by the guarded updater.
+    // Cargo must rebuild when either marker changes, otherwise option_env! values
+    // in the Rust command layer can remain stale across local builds.
+    println!("cargo:rerun-if-env-changed=HANDY_CUSTOM_BUILD");
+    println!("cargo:rerun-if-env-changed=HANDY_SOURCE_REPO");
+
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     build_apple_intelligence_bridge();
 

@@ -4,6 +4,8 @@ set -euo pipefail
 
 readonly signing_identity="Handy Local Development"
 readonly login_keychain="${HOME}/Library/Keychains/login.keychain-db"
+readonly source_repo="${0:A:h:h}"
+readonly embedded_source_repo="${HANDY_SOURCE_REPO_OVERRIDE:-${source_repo}}"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   print -u2 "build:macos:local is available only on macOS."
@@ -53,5 +55,7 @@ if (( ${#missing_partitions[@]} > 0 )); then
 fi
 
 export APPLE_SIGNING_IDENTITY="${signing_identity}"
+export HANDY_CUSTOM_BUILD="1"
+export HANDY_SOURCE_REPO="${embedded_source_repo}"
 exec bunx tauri build --bundles app \
   --config '{"bundle":{"createUpdaterArtifacts":false}}' "$@"

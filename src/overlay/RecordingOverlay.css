@@ -2,23 +2,21 @@
 
 :root {
   --s-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  /* Near-opaque app surface (theme.css --color-background at 98%). Auto-flips
-     light/dark with --color-background, so no dark-mode override is needed. */
-  --s-surface: color-mix(in srgb, var(--color-background) 98%, transparent);
-  /* Accent = logo pink; flips automatically via --color-logo-primary. */
-  --s-accent: var(--color-logo-primary);
-  --s-accent-soft: color-mix(
-    in srgb,
-    var(--color-background-ui) 16%,
-    transparent
-  );
+  /* Opaque, monochrome tinted glass: light porcelain on light desktops, with
+     enough translucency for the native backdrop to read without looking clear. */
+  --s-surface: rgba(246, 246, 243, 0.84);
+  --s-surface-sheen: rgba(255, 255, 255, 0.62);
+  --s-accent: #111111;
+  --s-accent-soft: rgba(17, 17, 17, 0.1);
   /* Neutrals. Hairlines reuse the app's mid-gray at low opacity — same vocabulary
      as the app's border-mid-gray/* utilities. muted/faint are overlay-specific
      secondary/tertiary text grays (no theme equivalent). */
-  --s-muted: #6e6e6e;
-  --s-faint: #9a9a9a;
-  --s-border: color-mix(in srgb, var(--color-mid-gray) 22%, transparent);
-  --s-hair: color-mix(in srgb, var(--color-mid-gray) 12%, transparent);
+  --s-ink: #111111;
+  --s-muted: #5f5f5c;
+  --s-faint: #858581;
+  --s-border: rgba(255, 255, 255, 0.78);
+  --s-hair: rgba(17, 17, 17, 0.08);
+  --s-shadow: rgba(0, 0, 0, 0.2);
 
   /* Card geometry — single source of truth for the visible overlay sizes. The
      native overlay window (overlay.rs) is sized from these: it must be at least
@@ -36,18 +34,16 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    /* Accent uses the lighter logo pink in dark — reads better on the dark
-       surface than the deeper UI pink. */
-    --s-accent-soft: color-mix(
-      in srgb,
-      var(--color-logo-primary) 20%,
-      transparent
-    );
-    --s-muted: #a3a09a;
-    --s-faint: #6f6c66;
-    /* Hairlines flip to the near-white text token for contrast on dark. */
-    --s-border: color-mix(in srgb, var(--color-text) 12%, transparent);
-    --s-hair: color-mix(in srgb, var(--color-text) 8%, transparent);
+    --s-surface: rgba(22, 22, 22, 0.86);
+    --s-surface-sheen: rgba(255, 255, 255, 0.11);
+    --s-accent: #f4f4f2;
+    --s-accent-soft: rgba(255, 255, 255, 0.13);
+    --s-ink: #f4f4f2;
+    --s-muted: #b4b4af;
+    --s-faint: #888884;
+    --s-border: rgba(255, 255, 255, 0.17);
+    --s-hair: rgba(255, 255, 255, 0.09);
+    --s-shadow: rgba(0, 0, 0, 0.48);
   }
 }
 
@@ -115,7 +111,7 @@
   margin: 0;
 }
 
-/* Shared base card. Flat: theme surface + hairline border, no shadow or blur. */
+/* Shared base card: dense tinted glass, deliberately monochrome. */
 .scard {
   width: var(--ov-pill-w);
   border-radius: 24px;
@@ -126,7 +122,12 @@
   transform-origin: bottom center;
   background: var(--s-surface);
   border: 1px solid var(--s-border);
-  /* Flat: no drop shadow, no backdrop blur/saturate (was a glassy gradient look). */
+  box-shadow:
+    inset 0 1px 0 var(--s-surface-sheen),
+    0 10px 32px var(--s-shadow),
+    0 2px 8px color-mix(in srgb, var(--s-shadow) 58%, transparent);
+  -webkit-backdrop-filter: blur(28px) saturate(0.72) contrast(1.04);
+  backdrop-filter: blur(28px) saturate(0.72) contrast(1.04);
   /* pop-in plays on mount; morph (width/radius) is a transition */
   animation: scard-pop 460ms cubic-bezier(0.22, 1, 0.36, 1);
   transition:
@@ -205,7 +206,7 @@
   font-style: italic;
   line-height: 1.35;
   letter-spacing: -0.003em;
-  color: color-mix(in srgb, var(--color-text) 90%, transparent);
+  color: color-mix(in srgb, var(--s-ink) 92%, transparent);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
   mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
   scrollbar-width: none; /* Firefox */
@@ -335,7 +336,7 @@
 }
 .sx:hover {
   background: var(--s-accent-soft);
-  color: var(--color-text);
+  color: var(--s-ink);
   transform: scale(1.05);
 }
 .sx:active {

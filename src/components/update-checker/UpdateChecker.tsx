@@ -4,6 +4,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "@tauri-apps/api/core";
 import { ProgressBar } from "../shared";
 import { useSettings } from "../../hooks/useSettings";
 import { commands } from "../../bindings";
@@ -22,6 +23,8 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
   const [showUpToDate, setShowUpToDate] = useState(false);
   const [showPortableUpdateDialog, setShowPortableUpdateDialog] =
     useState(false);
+  const [customUpdateEnabled, setCustomUpdateEnabled] = useState(false);
+  const [customUpdateStarted, setCustomUpdateStarted] = useState(false);
 
   const { settings, isLoading } = useSettings();
   const settingsLoaded = !isLoading && settings !== null;
@@ -31,6 +34,22 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
   const isManualCheckRef = useRef(false);
   const downloadedBytesRef = useRef(0);
   const contentLengthRef = useRef(0);
+
+  useEffect(() => {
+    invoke<{ enabled: boolean }>("get_custom_update_info")
+      .then((info) => setCustomUpdateEnabled(info.enabled))
+      .catch(() => setCustomUpdateEnabled(false));
+
+    const failureUnlisten = listen<string>("custom-update-failed", () => {
+      setCustomUpdateStarted(false);
+      setIsInstalling(false);
+      commands.openLogDir();
+    });
+
+    return () => {
+      failureUnlisten.then((fn) => fn());
+    };
+  }, []);
 
   useEffect(() => {
     // Wait for settings to load before doing anything
@@ -120,6 +139,15 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
         return;
       }
 
+      if (customUpdateEnabled) {
+        await invoke("launch_custom_update", { version: update.version });
+        setCustomUpdateStarted(true);
+        // The local process now owns the guarded merge/test/build/install pipeline. Keep
+        // this status visible until the verified build relaunches Handy; if a
+        // check fails, the log folder opens and the installed app stays.
+        return;
+      }
+
       await update.downloadAndInstall((event) => {
         switch (event.event) {
           case "Started":
@@ -164,6 +192,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
           ? t("footer.installing")
           : t("footer.preparing");
     }
+    if (customUpdateStarted) return t("footer.preparing");
     if (isChecking) return t("footer.checkingUpdates");
     if (showUpToDate) return t("footer.upToDate");
     if (updateAvailable) return t("footer.updateAvailableShort");
@@ -178,7 +207,8 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
     return undefined;
   };
 
-  const isUpdateDisabled = !updateChecksEnabled || isChecking || isInstalling;
+  const isUpdateDisabled =
+    !updateChecksEnabled || isChecking || isInstalling || customUpdateStarted;
   const isUpdateClickable =
     !isUpdateDisabled && (updateAvailable || (!isChecking && !showUpToDate));
 

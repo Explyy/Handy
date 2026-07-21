@@ -14,7 +14,12 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
-      use: { ...devices["Desktop Chrome"] },
+      use: {
+        ...devices["Desktop Chrome"],
+        ...(process.env.HANDY_PLAYWRIGHT_SYSTEM_CHROME === "1"
+          ? { channel: "chrome" as const }
+          : {}),
+      },
     },
   ],
   webServer: {
